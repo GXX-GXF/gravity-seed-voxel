@@ -3,14 +3,346 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pocket Quarry</title>
+<title>Gravity Seed</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a1117'/%3E%3Cpath d='M16 5c5 4 7 9 4 13-3 4-9 5-11 1-2-4 1-9 7-14z' fill='%236ff0c0'/%3E%3Ccircle cx='14' cy='15' r='2.4' fill='%23c79bff'/%3E%3C/svg%3E">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #11141b; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; }
+  :root {
+    --ink: #e9f6ef;
+    --muted: #9fb6b0;
+    --mint: #6ff0c0;
+    --sky: #62d4f5;
+    --violet: #c79bff;
+    --panel: rgba(9, 16, 22, 0.74);
+    --edge: rgba(140, 230, 210, 0.16);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a1117; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    color: var(--ink);
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+  #stage { position: fixed; inset: 0; }
+  #scene { display: block; width: 100%; height: 100%; touch-action: none; }
+  [hidden] { display: none !important; }
+
+  /* ---------- title / fail / win screens ---------- */
+  .screen {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    padding: 54px 64px;
+    background:
+      radial-gradient(120% 90% at 78% 18%, rgba(30, 70, 90, 0.10), rgba(4, 9, 13, 0.55) 70%),
+      linear-gradient(90deg, rgba(4, 9, 13, 0.55) 0%, rgba(4, 9, 13, 0.10) 62%, rgba(4, 9, 13, 0) 100%);
+  }
+  .screen.centre { justify-content: center; align-items: center; }
+  .panel {
+    width: min(600px, 92vw);
+    padding: 34px 38px 30px;
+    border-radius: 18px;
+    border: 1px solid var(--edge);
+    background: var(--panel);
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(7px);
+  }
+  .eyebrow {
+    margin: 0 0 10px;
+    font-size: 11px;
+    letter-spacing: 0.34em;
+    text-transform: uppercase;
+    color: var(--mint);
+  }
+  h1 {
+    margin: 0 0 10px;
+    font-size: 74px;
+    line-height: 0.82;
+    letter-spacing: -0.01em;
+    font-weight: 800;
+    text-transform: uppercase;
+  }
+  h1 span {
+    background: linear-gradient(92deg, var(--mint) 8%, var(--sky) 62%, var(--violet));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .tagline {
+    margin: 16px 0 22px;
+    font-size: 15.5px;
+    line-height: 1.5;
+    color: #cfe3dd;
+    max-width: 46ch;
+  }
+  .tagline b { color: var(--mint); font-weight: 600; }
+  .controls {
+    list-style: none;
+    margin: 0 0 24px;
+    padding: 16px 0 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 22px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .controls li { display: flex; align-items: center; gap: 9px; }
+  kbd {
+    display: inline-block;
+    min-width: 22px;
+    padding: 3px 7px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: center;
+    letter-spacing: 0.03em;
+  }
+  button {
+    font: inherit;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: #052018;
+    background: linear-gradient(96deg, #63f0bd, #58cdf3);
+    border: 0;
+    border-radius: 11px;
+    padding: 13px 26px;
+    cursor: pointer;
+    box-shadow: 0 10px 26px rgba(70, 220, 190, 0.28);
+  }
+  button:hover { filter: brightness(1.07); }
+  button:active { transform: translateY(1px); }
+  .fineprint { margin: 14px 0 0; font-size: 12px; color: rgba(170, 195, 190, 0.75); }
+
+  #fail .panel, #win .panel { text-align: center; width: min(520px, 90vw); }
+  #fail h2, #win h2 {
+    margin: 0 0 8px;
+    font-size: 44px;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    font-weight: 800;
+  }
+  #fail h2 { color: #ff9d8a; }
+  #win h2 {
+    background: linear-gradient(92deg, var(--mint), var(--sky));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .readout {
+    margin: 18px auto 20px;
+    display: flex;
+    justify-content: center;
+    gap: 30px;
+  }
+  .readout div { text-align: center; }
+  .readout dt { font-size: 10.5px; letter-spacing: 0.26em; text-transform: uppercase; color: var(--muted); }
+  .readout dd { margin: 5px 0 0; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  /* ---------- in-play HUD ---------- */
+  #hud { position: absolute; inset: 0; pointer-events: none; }
+  #hud-top {
+    position: absolute;
+    top: 20px;
+    left: 22px;
+    display: flex;
+    gap: 10px;
+  }
+  .pill {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 15px;
+    border-radius: 999px;
+    background: rgba(6, 13, 18, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 12px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: #cfe6df;
+  }
+  .pill strong { color: var(--ink); font-size: 13px; letter-spacing: 0.1em; }
+  .shard-gem {
+    width: 12px;
+    height: 12px;
+    transform: rotate(45deg);
+    background: linear-gradient(160deg, #b9f6ff, #4fb6d8);
+    border-radius: 2px;
+    box-shadow: 0 0 10px rgba(120, 226, 255, 0.7);
+  }
+  #gravity-pill.up { border-color: rgba(199, 155, 255, 0.6); box-shadow: 0 0 18px rgba(160, 120, 255, 0.25) inset; }
+  #gravity-pill.up strong { color: var(--violet); }
+  #gravity-pill.down strong { color: var(--mint); }
+
+  #objective {
+    position: absolute;
+    left: 50%;
+    bottom: 118px;
+    transform: translateX(-50%);
+    padding: 9px 20px;
+    border-radius: 10px;
+    background: rgba(6, 13, 18, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 13.5px;
+    color: #d7ece5;
+    white-space: nowrap;
+  }
+  #objective b { color: var(--mint); font-weight: 600; }
+
+  #hotbar {
+    position: absolute;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 7px;
+  }
+  .slot {
+    width: 78px;
+    padding: 7px 8px 8px;
+    border-radius: 9px;
+    background: rgba(6, 13, 18, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    transition: transform 90ms ease, border-color 90ms ease, background 90ms ease;
+  }
+  .slot .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .swatch { width: 15px; height: 15px; border-radius: 3px; box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.25); }
+  .swatch.seed { border-radius: 50%; box-shadow: 0 0 9px rgba(120, 240, 175, 0.8); }
+  .slot .key { font-size: 10px; color: rgba(200, 220, 215, 0.55); }
+  .slot .name { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #d5e8e2; }
+  .slot .count { font-size: 13px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; }
+  .slot.selected {
+    border-color: rgba(111, 240, 192, 0.75);
+    background: rgba(24, 54, 46, 0.72);
+    transform: translateY(-7px);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4), 0 0 16px rgba(90, 230, 190, 0.22);
+  }
+  .slot.empty .count { color: rgba(255, 255, 255, 0.32); }
+
+  #crosshair {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 18px;
+    height: 18px;
+    transform: translate(-50%, -50%);
+    opacity: 0.85;
+  }
+  #crosshair::before, #crosshair::after {
+    content: "";
+    position: absolute;
+    background: rgba(255, 255, 255, 0.85);
+    box-shadow: 0 0 4px rgba(0, 0, 0, 0.6);
+  }
+  #crosshair::before { left: 8px; top: 0; width: 2px; height: 18px; }
+  #crosshair::after { top: 8px; left: 0; height: 2px; width: 18px; }
+
+  #toast {
+    position: absolute;
+    left: 50%;
+    top: 24%;
+    transform: translate(-50%, -8px);
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: #eafaf4;
+    text-shadow: 0 3px 18px rgba(0, 0, 0, 0.75);
+    opacity: 0;
+    transition: opacity 220ms ease, transform 220ms ease;
+    white-space: nowrap;
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  #flash {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(circle at 50% 55%, rgba(200, 170, 255, 0.55), rgba(120, 90, 200, 0.12) 55%, transparent 75%);
+    transition: opacity 120ms linear;
+  }
+  #hint {
+    position: absolute;
+    right: 22px;
+    bottom: 20px;
+    width: 200px;
+    text-align: right;
+    font-size: 11px;
+    line-height: 1.55;
+    letter-spacing: 0.06em;
+    color: rgba(215, 235, 230, 0.72);
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8);
+  }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Pocket Quarry: dig through the block ground, place blocks and bring up six gems"></canvas>
+<div id="stage">
+  <canvas id="scene" aria-label="Gravity Seed: a first-person voxel world of turf, stone, wood, leaf, sand and crystal"></canvas>
+
+  <div id="hud" hidden>
+    <div id="hud-top">
+      <div class="pill" id="shard-pill"><span class="shard-gem"></span><span>Shards</span><strong id="shard-count">0 / 3</strong></div>
+      <div class="pill down" id="gravity-pill"><span>Gravity</span><strong id="gravity-word">Down</strong></div>
+    </div>
+    <div id="objective"><span id="objective-text">Mine the bridge gap and build your way across.</span></div>
+    <div id="toast"></div>
+    <div id="hotbar"></div>
+    <div id="hint">WASD move · Space jump<br>LMB mine · RMB place<br>1–7 or wheel selects · R restarts</div>
+  </div>
+
+  <div id="crosshair" hidden></div>
+  <div id="flash"></div>
+
+  <section id="title" class="screen">
+    <div class="panel">
+      <p class="eyebrow">A first-person voxel sandbox</p>
+      <h1>Gravity<br><span>Seed</span></h1>
+      <p class="tagline">
+        Plant a <b>gravity seed</b> and the world turns over: you fall up onto the island hanging
+        over your head. Mine, build across the broken bridge, gather three shards and reach the gate.
+      </p>
+      <ul class="controls">
+        <li><kbd>W A S D</kbd> move</li>
+        <li><kbd>Mouse</kbd> look (click to lock)</li>
+        <li><kbd>Space</kbd> jump</li>
+        <li><kbd>L-click</kbd> mine</li>
+        <li><kbd>R-click</kbd> place</li>
+        <li><kbd>1–7</kbd> / wheel select</li>
+        <li><kbd>R</kbd> restart</li>
+        <li><kbd>Esc</kbd> release the mouse</li>
+      </ul>
+      <button id="start">Start climbing</button>
+      <p class="fineprint">Three shards open the gate. The void under the islands does not forgive.</p>
+    </div>
+  </section>
+
+  <section id="fail" class="screen centre" hidden>
+    <div class="panel">
+      <h2>You fell out of the world</h2>
+      <p class="tagline" id="fail-line">The void took you between the islands. Plant a seed sooner next time.</p>
+      <button id="retry">Restart</button>
+      <p class="fineprint">Press R at any time to start again.</p>
+    </div>
+  </section>
+
+  <section id="win" class="screen centre" hidden>
+    <div class="panel">
+      <h2>The gate let you through</h2>
+      <p class="tagline">Three shards, one flipped world. Gravity Seed is finished.</p>
+      <dl class="readout">
+        <div><dt>Time</dt><dd id="win-time">0:00</dd></div>
+        <div><dt>Flips</dt><dd id="win-flips">0</dd></div>
+        <div><dt>Shards</dt><dd>3 / 3</dd></div>
+      </dl>
+      <button id="again">Play again</button>
+    </div>
+  </section>
+</div>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

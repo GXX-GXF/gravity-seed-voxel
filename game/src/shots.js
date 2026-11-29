@@ -1,78 +1,113 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one starts a fresh world from the seed
-// and plays the real rules forward: the digger walks, digs a shaft down toward the nearest gems and
-// builds a few blocks (the sand falls, as the twist says), so the same seed always gives the same frame.
-import { GEM, LAVA, STEP } from './config.js';
-import { MODE_PLAY, MODE_TITLE } from './game.js';
+// shots.js — the four screenshot scenes behind ?shot=title|play|twist|win. Each one stages a real
+// game state (the same world, the same props, the same HUD) and returns the camera to shoot it
+// from, so the pictures are of the game rather than of a mock-up.
 
-/** Hold the controls for `seconds` of play. */
-function play(game, seconds, controls) {
-  for (let t = 0; t < seconds; t += STEP) game.step(STEP, { move: 0, jump: false, slot: -1, dig: false, place: false, mouse: { x: 0, y: 0 }, ...controls });
+import { STONE, AIR } from './blocks.js';
+import { GRAVITY_UP } from './gravity.js';
+import { anglesToward } from './player.js';
+import { spawnBlockChips, spawnRing, spawnSparkle } from './particles.js';
+import { PROP_POD, PROP_SPROUT, openGate } from './world.js';
+
+/** A camera at `position` looking at `target`, with an optional vertical field of view. */
+export function cameraLookingAt(position, target, fov = 1.15) {
+  const angles = anglesToward(position, target);
+  return { position, yaw: angles.yaw, pitch: angles.pitch, fov };
 }
 
-/** Dig straight down under the digger (both columns its body stands on) `depth` tiles, a tile at a time, falling as it goes. */
-function digDown(game, depth) {
-  for (let i = 0; i < depth; i += 1) {
-    const b = game.player.body;
-    const y = Math.floor(b.y + 1.75);
-    game.digAt(Math.floor(b.x), y);
-    game.digAt(Math.floor(b.x + 0.74), y);
-    play(game, 0.3, {});
-  }
+/** A slow, wide drift around the spawn island, used behind the title screen. */
+export function titleCamera(time) {
+  const angle = 2.42 + Math.sin(time * 0.07) * 0.14;
+  const position = [30 + Math.cos(angle) * 44, 38 + Math.sin(time * 0.05) * 1.4, 30 + Math.sin(angle) * 44];
+  return cameraLookingAt(position, [33, 33, 29], 1.02);
 }
 
-/** Dig the cells beside the digger, `steps` columns toward `side` (-1 or 1), walking into the gap. */
-function tunnel(game, side, steps) {
-  for (let i = 0; i < steps; i += 1) {
-    const b = game.player.body;
-    const x = Math.floor(b.x + 0.35) + side;
-    const y = Math.floor(b.y + 1.2);
-    game.digAt(x, y);
-    game.digAt(x, y - 1);
-    play(game, 0.1, { move: side });
-  }
-}
+const STAGED_INVENTORY = { turf: 9, stone: 21, wood: 4, leaf: 3, sand: 7, crystal: 2, seed: 1 };
 
 /**
- * Set `game` to the named scene (start, play or end; any other name is start), returning the best time
- * the screen shows.
+ * Set the game to the named scene and return { camera, highlight } for the renderer. Unknown names
+ * fall back to the title.
  */
 export function stageShot(name, game) {
-  game.reset();
-  if (name !== 'play' && name !== 'end') {
-    game.run.mode = MODE_TITLE;
-    return 0;
-  }
-  game.run.mode = MODE_PLAY;
-  play(game, 0.5, {});
-  // Walk to the column above the shallowest gem and dig down to its row, then tunnel to it.
-  const b = game.player.body;
-  const gems = game.world.state.gems.slice().sort((p, q) => p[1] - q[1] || Math.abs(p[0] - b.x) - Math.abs(q[0] - b.x));
-  const [gx, gy] = gems[0];
-  const side = gx > b.x ? 1 : -1;
-  for (let i = 0; i < 400 && Math.floor(game.player.body.x + 0.35) !== gx - side * 3; i += 1) play(game, 0.05, { move: side, jump: true });
-  play(game, 0.6, {});
-  digDown(game, Math.max(0, gy - Math.floor(game.player.body.y + 1.7) + 1));
-  tunnel(game, side, 4);
-  if (game.world.get(gx, gy) === GEM) game.digAt(gx, gy);
-  // Build a short stair back up: dirt, then sand on it, which holds; sand placed over the gap would drop.
-  game.run.slot = 0;
-  const px = Math.floor(game.player.body.x + 0.35) - side;
-  const py = Math.floor(game.player.body.y);
-  game.placeAt(px, py);
-  game.run.slot = 1;
-  game.placeAt(px, py - 1);
-  play(game, 1.2, {});
-  game.run.time += 71;
-  game.run.message = `Gem ${game.run.gems} of 6`;
-  if (name === 'end') {
-    // Head for the nearest lava pool and dig down into it, as a greedy digger does: the run ends in the lava.
-    let lavaX = -1;
-    for (let x = 0; x < game.world.width; x += 1) if (game.world.get(x, game.world.height - 3) === LAVA && (lavaX < 0 || Math.abs(x - game.player.body.x) < Math.abs(lavaX - game.player.body.x))) lavaX = x;
-    const way = lavaX > game.player.body.x ? 1 : -1;
-    for (let i = 0; i < 60 && (lavaX + 0.5 - (game.player.body.x + 0.375)) * way > 0.5; i += 1) tunnel(game, way, 1);
-    for (let i = 0; i < 60 && game.run.mode === MODE_PLAY; i += 1) digDown(game, 1);
-    game.run.time += 40;
-  }
-  return 0;
-}
+  const { world, player, gravity, particles } = game;
+  game.mode = 'play';
+  game.crystals = 0;
+  game.time = 0;
+  game.inventory = { ...STAGED_INVENTORY };
+  game.selected = 1;
+  game.failLine = '';
+  game.stagedObjective = '';
 
+  if (name === 'play') {
+    // Standing back on the near span of the broken bridge: the gap ahead, three freshly placed
+    // stones reaching into it, the grove and its pedestal shard beyond.
+    world.set(46, 23, 31, STONE);
+    world.set(47, 23, 31, STONE);
+    world.set(48, 23, 31, STONE);
+    world.set(49, 23, 31, STONE);
+    player.x = 40.5;
+    player.y = 24;
+    player.z = 31.4;
+    const eye = [player.x, player.y + 1.5, player.z];
+    player.yaw = anglesToward(eye, [50.5, 23.8, 31.0]).yaw;
+    player.pitch = -0.16;
+    game.inventory.stone = 21;
+    game.selected = 1;
+    game.stagedObjective = 'Bridge repair: left click mines, right click places.';
+    spawnBlockChips(particles, 'stone', 48, 23, 31, 26);
+    spawnRing(particles, 'stone', 48, 24, 31, 14);
+    game.time = 96;
+    game.flags.crossed = false;
+    game.crystals = 1;
+    const bridgeCamera = cameraLookingAt([41, 32, 45], [49, 24, 31], 1.3);
+    return { camera: bridgeCamera, highlight: { x: 49, y: 23, z: 31 } };
+  }
+
+  if (name === 'twist') {
+    // Above the near rim: a sprouting gravity seed on the turf in the foreground, a grown pod
+    // beside it, the broken bridge and gate ahead, and the inverted island hanging overhead.
+    gravity.dir = GRAVITY_UP;
+    gravity.flips = 1;
+    gravity.flash = 0;
+    game.crystals = 2;
+    game.inventory.seed = 2;
+    game.selected = 6;
+    world.props.push({ kind: PROP_SPROUT, x: 44.5, y: 24, z: 31.5, phase: 1.1, t: 0.62 });
+    world.props.push({ kind: PROP_POD, x: 42.5, y: 24, z: 30.5, phase: 0.3, t: 0 });
+    world.props.push({ kind: PROP_POD, x: 37.5, y: 24, z: 41.5, phase: 2.4, t: 0 });
+    player.x = 49.5;
+    player.y = 36.3;
+    player.z = 28.5;
+    player.yaw = -1.9;
+    player.pitch = 0.2;
+    game.time = 214;
+    game.stagedObjective = 'Gravity seed planted — the world is turning over.';
+    spawnSparkle(particles, 44.5, 25.6, 31.5, 30, 0.6);
+    spawnSparkle(particles, 44.5, 36.8, 32.5, 16, 0.4);
+    const camera = cameraLookingAt([37, 32.5, 50], [47, 32, 31], 1.5);
+    return { camera, highlight: null };
+  }
+
+
+  if (name === 'win') {
+    // Before the open gate: the arch at x = 74, its seal dissolved, three shards held.
+    game.crystals = 3;
+    openGate(world);
+    gravity.flips = 2;
+    game.inventory.seed = 1;
+    game.time = 227;
+    player.x = 80;
+    player.y = 24;
+    player.z = 40;
+    const eye = [player.x, player.y + 1.5, player.z];
+    const angles = anglesToward(eye, [64.0, 27.0, 34.0]);
+    player.yaw = angles.yaw;
+    player.pitch = angles.pitch;
+    game.mode = 'won';
+    game.stagedObjective = 'Three shards held — the gate is open.';
+    spawnSparkle(particles, 72.5, 25.5, 30.5, 30, 1.6);
+    return { camera: { position: eye, yaw: player.yaw, pitch: player.pitch, fov: 1.4 }, highlight: null };
+  }
+
+  game.mode = 'title';
+  return { camera: titleCamera(0.5), highlight: null };
+}

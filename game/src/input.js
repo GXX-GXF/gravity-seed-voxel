@@ -1,62 +1,128 @@
-// Keyboard and mouse. Held keys walk and jump; the mouse aims at a cell; left click digs and right
-// click places; 1 to 3 pick the block. One-shot presses (start, pause, restart) are queued as bit
-// flags and taken once by the loop.
+// input.js — the keyboard, the mouse and pointer lock. It owns which hotbar slot is selected and
+// records edges (a click, a key press, a wheel notch); the game loop asks for what happened since
+// the last frame and decides what it means.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+const LOOK_SENSITIVITY = 0.0022;
+const SLOT_COUNT = 7;
 
-export function createInput(canvas, view) {
-  const held = new Set();
-  const mouse = { x: view.width / 2, y: view.height / 2, dig: false, place: false };
-  let actions = 0;
-  let slot = -1;
+export function createInput(canvas) {
+  const keys = new Set();
+  const state = {
+    lookX: 0,
+    lookY: 0,
+    mineQueued: false,
+    placeQueued: false,
+    restartQueued: false,
+    confirmQueued: false,
+    selected: 0,
+    slotChanged: false,
+    locked: false,
+  };
+
+  const requestLock = () => {
+    if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+      const pending = canvas.requestPointerLock();
+      if (pending && pending.catch) pending.catch(() => {});
+    }
+  };
+
+  const selectSlot = (slot) => {
+    const wrapped = ((slot % SLOT_COUNT) + SLOT_COUNT) % SLOT_COUNT;
+    if (wrapped === state.selected) return;
+    state.selected = wrapped;
+    state.slotChanged = true;
+  };
+
+  canvas.addEventListener('mousedown', (event) => {
+    if (event.button === 0) state.mineQueued = true;
+    else if (event.button === 2) state.placeQueued = true;
+    if (document.pointerLockElement !== canvas) requestLock();
+  });
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+  canvas.addEventListener('click', () => requestLock());
+
+  document.addEventListener('pointerlockchange', () => {
+    state.locked = document.pointerLockElement === canvas;
+  });
+  document.addEventListener('mousemove', (event) => {
+    if (document.pointerLockElement !== canvas) return;
+    state.lookX += event.movementX;
+    state.lookY += event.movementY;
+  });
 
   window.addEventListener('keydown', (event) => {
-    if (['Space', 'Enter'].includes(event.code) && !event.repeat) actions |= ACTION_CONFIRM;
-    if (['KeyP', 'Escape'].includes(event.code) && !event.repeat) actions |= ACTION_PAUSE;
-    if (/^Digit[1-3]$/.test(event.code)) slot = Number(event.code.slice(5)) - 1;
-    held.add(event.code);
-    if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
+    const key = event.key.toLowerCase();
+    if (key === ' ' || key === 'r' || /^[1-7]$/.test(key)) event.preventDefault();
+    if (event.repeat) return;
+    keys.add(key);
+    if (key === 'r') state.restartQueued = true;
+    if (key === 'enter') state.confirmQueued = true;
+    if (key === ' ' && document.pointerLockElement !== canvas) state.confirmQueued = true;
+    const digit = Number.parseInt(key, 10);
+    if (Number.isInteger(digit) && digit >= 1 && digit <= SLOT_COUNT) selectSlot(digit - 1);
   });
-  window.addEventListener('keyup', (event) => held.delete(event.code));
-  window.addEventListener('blur', () => held.clear());
-  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-  canvas.addEventListener('pointermove', (event) => {
-    const box = canvas.getBoundingClientRect();
-    mouse.x = ((event.clientX - box.left) / box.width) * view.width;
-    mouse.y = ((event.clientY - box.top) / box.height) * view.height;
-  });
-  canvas.addEventListener('pointerdown', (event) => {
-    if (event.button === 0) mouse.dig = true;
-    if (event.button === 2) mouse.place = true;
-    actions |= ACTION_CONFIRM;
-  });
+  window.addEventListener('keyup', (event) => keys.delete(event.key.toLowerCase()));
+  window.addEventListener('blur', () => keys.clear());
+
+  window.addEventListener('wheel', (event) => {
+    if (document.pointerLockElement !== canvas) return;
+    event.preventDefault();
+    selectSlot(state.selected + (event.deltaY > 0 ? 1 : -1));
+  }, { passive: false });
 
   return {
-    mouse,
-    move() {
-      const left = held.has('KeyA') || held.has('ArrowLeft');
-      const right = held.has('KeyD') || held.has('ArrowRight');
-      return (right ? 1 : 0) - (left ? 1 : 0);
+    requestLock,
+    isLocked: () => state.locked,
+    selectedSlot: () => state.selected,
+    setSlot(slot) {
+      selectSlot(slot);
+      state.slotChanged = false;
     },
-    jump() {
-      return held.has('KeyW') || held.has('ArrowUp') || held.has('Space');
+    /** Movement axes: forward is +1 while W is held, strafe is +1 while D is held. */
+    movement() {
+      return {
+        forward: (keys.has('w') ? 1 : 0) - (keys.has('s') ? 1 : 0),
+        strafe: (keys.has('d') ? 1 : 0) - (keys.has('a') ? 1 : 0),
+      };
     },
-    takeSlot() {
-      const taken = slot;
-      slot = -1;
-      return taken;
+    jumpHeld: () => keys.has(' '),
+    /** Mouse movement since the last call, in radians. */
+    takeLook() {
+      const look = { yaw: state.lookX * LOOK_SENSITIVITY, pitch: state.lookY * LOOK_SENSITIVITY };
+      state.lookX = 0;
+      state.lookY = 0;
+      return look;
     },
     takeClicks() {
-      const clicks = { dig: mouse.dig, place: mouse.place };
-      mouse.dig = false;
-      mouse.place = false;
+      const clicks = { mine: state.mineQueued, place: state.placeQueued };
+      state.mineQueued = false;
+      state.placeQueued = false;
       return clicks;
     },
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
+    /** True once after the selection changes, so the HUD can redraw. */
+    takeSlotChange() {
+      const changed = state.slotChanged;
+      state.slotChanged = false;
+      return changed;
+    },
+    takeRestart() {
+      const restart = state.restartQueued;
+      state.restartQueued = false;
+      return restart;
+    },
+    takeConfirm() {
+      const confirm = state.confirmQueued;
+      state.confirmQueued = false;
+      return confirm;
+    },
+    clear() {
+      state.lookX = 0;
+      state.lookY = 0;
+      state.mineQueued = false;
+      state.placeQueued = false;
+      state.restartQueued = false;
+      state.confirmQueued = false;
+      state.slotChanged = false;
     },
   };
 }
